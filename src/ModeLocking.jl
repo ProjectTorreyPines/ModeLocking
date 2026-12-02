@@ -21,7 +21,7 @@ export ODEparams, NNparams, LockingNNModel, LockingResults
 
 # --- dynamics.jl ---
 export make_rhs_function, rhs_RW!, rhs_basic!, make_initial_condition, make_ode_func
-export resolve_control, control_adjustments
+export resolve_control, control_adjustments, set_error_field!
 export solve_ODEs, normalize_ode_results
 export solve_grid, solve_and_classify
 export calculate_bifurcation_bounds

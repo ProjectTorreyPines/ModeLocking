@@ -12,22 +12,26 @@ Pure-physics parameters for the reduced-order tearing-mode / resistive-wall-mode
 Base.@kwdef mutable struct ODEparams
     # --- user-set physical parameters (sensible defaults) ---
     saturation_param::Float64 = 0.2   # controls nonlinear island saturation
-    error_field::Float64      = 10.   # fixed error field (Gauss) when control_type is NOT :EF
     layer_width::Float64      = 1e-3  # resistive layer width from tearing theory (~1 mm)
     rat_surface::Float64      = 0.67  # q=2 surface location (dimensionless)
-    res_wall::Float64         = 1.0   # resistive wall location (dimensionless)
     control_surf::Float64     = 1.25  # control surface location (dimensionless)
     mu::Float64               = 0.1   # anomalous perpendicular plasma viscosity
     Inertia::Float64          = 0.1   # moment of inertia of the layer
     Taut_Tauw::Float64        = 1.0   # ratio of tearing time to wall time
     hyper_cube_dims::Vector{Float64} = [1., 1., 1.] # initial condition hypercube dimensions
-    Control1_min::Float64     = 1.0e-2  # kHz — converted to dimensionless in set_control_parameters!
-    Control1_max::Float64     = 10.0   # kHz — converted to dimensionless in set_control_parameters!
-    Control2_min::Float64     = 0.01
-    Control2_max::Float64     = 10.0
+
+    # --- integration settings, read by solve_ODEs ---
+    t_final::Float64    = 100.0  # final integration time, in units of the normalization time scale
+    time_steps::Int     = 200    # number of saved time steps when full_output=true
 
     # --- computed at run time by set_phys_params! ---
     tor_fac::Float64    = 1.0  # ⟨|∇ρ_tor|²/R²⟩*flux surface area at r_t at rational surface [m⁻²]
+
+    # --- derived: set by set_error_field!, NOT by the user ---
+    # Dimensionless EF flux function, not a field amplitude. Left NaN until
+    # set_error_field! derives it from a physical error field; assigning it
+    # directly bypasses the normalization that resolve_control relies on.
+    error_field::Float64 = NaN
 
     # --- computed at run time by calculate_stability_index! ---
     DeltaW::Float64          = NaN  # intrinsic RW stability — calculated at run time

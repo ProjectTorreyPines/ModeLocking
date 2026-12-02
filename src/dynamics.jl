@@ -155,6 +155,33 @@ function resolve_control(ode_params::ODEparams, control_type::Symbol)
     return (; X, Y, Deltat, eps, alpha, DeltatRW)
 end
 
+
+"""
+    set_error_field!(ode_params, EF; b0, m_pol) → ODEparams
+
+Derive `ode_params.error_field` from a physical n=1 error field `EF` (T).
+
+`ode_params.error_field` is the dimensionless EF *flux function*, not a field
+amplitude:
+
+    error_field = (EF / b0) · control_surf / m_pol
+
+where `b0` is the magnetic-perturbation normalization (T) and `m_pol` the
+poloidal mode number. `resolve_control` feeds this straight into `eps` for
+`:LinStab` and `:NLsaturation`, so it must carry this normalization and not
+Tesla. It is the same scaling applied to the `Control2` grid under `:EF`, which
+is what makes a fixed and a swept error field directly comparable.
+
+The value is *assigned*, never accumulated, so repeated calls are idempotent.
+Must run after `control_surf` is set.
+"""
+function set_error_field!(ode_params::ODEparams, EF::Real; b0::Real, m_pol::Integer)
+    b0 > 0 || error("set_error_field!: b0 must be positive, got $b0")
+    m_pol > 0 || error("set_error_field!: m_pol must be positive, got $m_pol")
+    ode_params.error_field = Float64(EF) / Float64(b0) * ode_params.control_surf / Float64(m_pol)
+    return ode_params
+end
+
 "Apply control_type adjustments — delegates to resolve_control"
 function control_adjustments(ode_params::ODEparams, C2::Float64, control_type::Symbol)
     sc = resolve_control(ode_params, control_type, C2)
@@ -167,27 +194,31 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    solve_ODEs(ode_params, application, n_tor, control_type, t_final, time_steps, C1, C2; full_output=false)
+    solve_ODEs(ode_params, application, n_tor, EFphase, control_type, C1, C2; full_output=false)
 
 Solve the reduced-order ODE system for one (C1, C2) point on the control grid.
 
 - `application`  : "RP-RW" or "RP-IW" — selects the RHS function
 - `n_tor`        : toroidal mode number
 - `control_type`  : :EF, :LinStab, or :NLsaturation — selects control-parameter branching
-- `t_final`       : final integration time
-- `time_steps`    : number of saved time steps when `full_output=true`
 - `C1`            : rotation-frequency control value
-- `C2`            : swept control value (EF / Δ′ / α, depending on `control_type`)
+- `C2`            : swept control value (EF / Δ_RW / α, depending on `control_type`)
+
+Integration length and output resolution come from `ode_params.t_final` and
+`ode_params.time_steps`.
 
 When `full_output=false` (default), returns only the final state vector
 (`sol.u[end]`) — used for grid scans. When `full_output=true`, returns the
 full time-resolved `ODESolution` — used for single-case time traces.
 """
 function solve_ODEs(ode_params::ODEparams, application::String, n_tor::Int, EFphase::Float64, control_type::Symbol,
-                     t_final::Real, time_steps::Int, C1::Float64, C2::Float64; full_output::Bool=false)
+                     C1::Float64, C2::Float64; full_output::Bool=false)
     rhs!     = make_rhs_function(application)
     ode_rhs! = make_ode_func(rhs!)
     y0 = make_initial_condition(ode_params.hyper_cube_dims, application)
+
+    t_final    = ode_params.t_final
+    time_steps = ode_params.time_steps
 
     # rhs! expects (C2, C1, EFphase, ...) as positional args — swap once here so
     # all callers use the natural (C1, C2) convention
@@ -312,14 +343,14 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    solve_grid(ode_params, application, n_tor, control_type, t_final, time_steps; verbose=true) → Matrix{Float64}
+    solve_grid(ode_params, application, n_tor, EFphase, control_type; verbose=true) → Matrix{Float64}
 
 Solve the reduced-order ODE system over the full `(Control1, Control2)` grid
 stored in `ode_params`, in parallel via `pmap`. Returns a `(N*M × n_states)`
 matrix of final states (one row per grid point, in `Control1`/`Control2` order).
 """
 function solve_grid(ode_params::ODEparams, application::String, n_tor::Int, EFphase::Float64,
-                    control_type::Symbol, t_final::Real, time_steps::Int; verbose::Bool=true)
+                    control_type::Symbol; verbose::Bool=true)
     verbose && println("Solving the FULL system, this may take a few seconds")
 
     # Control1 = C1 (rotation, Y-axis), Control2 = C2 = EF/Δ′/α (X-axis)
@@ -334,7 +365,7 @@ function solve_grid(ode_params::ODEparams, application::String, n_tor::Int, EFph
 
     # Parallel map over the grid, returning final states as a (N*M × n_states) matrix
     finals = pmap(inputs) do (C1, C2)
-        solve_ODEs(ode_params_send, application, n_tor, EFphase, control_type, t_final, time_steps, C1, C2)
+        solve_ODEs(ode_params_send, application, n_tor, EFphase, control_type, C1, C2)
     end
 
     return Matrix(reduce(hcat, finals)')  # Vector{Vector} → Matrix{Float64} (N*M × n_states)
@@ -342,7 +373,7 @@ end
 
 
 """
-    solve_and_classify(ode_params, application, n_tor, control_type, t_final, time_steps,
+    solve_and_classify(ode_params, application, n_tor, EFphase, control_type,
                         NL_saturation, grid_size; verbose=true) → LockingResults
 
 Solve the full control grid (`solve_grid`), normalize the results, classify
@@ -350,11 +381,11 @@ into "locked"/"unlocked" via k-means on `(psiN, OmN)`, and (unless NL
 saturation is active) compute the analytic bifurcation boundary.
 """
 function solve_and_classify(ode_params::ODEparams, application::String, n_tor::Int, EFphase::Float64,
-                            control_type::Symbol, t_final::Real, time_steps::Int, NL_saturation::Bool, grid_size::Int;
+                            control_type::Symbol, NL_saturation::Bool, grid_size::Int;
                             verbose::Bool=true)
     control1 = ode_params.Control1
     control2 = ode_params.Control2
-    ode_sols = solve_grid(ode_params, application, n_tor, EFphase, control_type, t_final, time_steps; verbose)
+    ode_sols = solve_grid(ode_params, application, n_tor, EFphase, control_type; verbose)
     norm_sols = normalize_ode_results(ode_sols, ode_params, control2, control1, control_type)
 
     ## classify normalized solutions
@@ -497,8 +528,8 @@ end
 # ─────────────────────────────────────────────────────────────────────────────
 
 """
-    simulate_one_case(ode_params, application, n_tor, control_type, source_torque,
-                       t_final, time_steps; verbose=true) → (sol, norm_t)
+    simulate_one_case(ode_params, application, n_tor, EFphase, control_type,
+                       source_torque; verbose=true) → (sol, norm_t)
 
 Solve a single time-dependent case using `ode_params`'s "harvested" Control2
 value (`stability_index`, `error_field`, or `saturation_param`, depending on
@@ -506,7 +537,7 @@ value (`stability_index`, `error_field`, or `saturation_param`, depending on
 plotting) and the normalized time traces `norm_t` (n_times × n_states).
 """
 function simulate_one_case(ode_params::ODEparams, application::String, n_tor::Int, EFphase::Float64, control_type::Symbol,
-                            source_torque::Real, t_final::Real, time_steps::Int;
+                            source_torque::Real;
                             C1::Union{Float64,Nothing}=nothing, C2::Union{Float64,Nothing}=nothing,
                             verbose::Bool=true)
     # Use explicit C1/C2 when provided; otherwise fall back to defaults
@@ -525,7 +556,12 @@ function simulate_one_case(ode_params::ODEparams, application::String, n_tor::In
         0.5
     end
 
-    sol = solve_ODEs(ode_params, application, n_tor, EFphase, control_type, t_final, time_steps, control1, control2; full_output=true)
+    # error_field is NaN until set_error_field! derives it, and under :EF the error
+    # field is the swept control, so there is no single fallback value to harvest
+    isnan(control2) && error("simulate_one_case: no Control2 value for control_type=$(repr(control_type)) — " *
+                             "pass C2 explicitly, or call set_error_field! first")
+
+    sol = solve_ODEs(ode_params, application, n_tor, EFphase, control_type, control1, control2; full_output=true)
 
     norm_t = reduce(vcat, (normalize_ode_results(u, ode_params, control2, control1, control_type)'
                             for u in sol.u))

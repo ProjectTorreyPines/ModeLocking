@@ -446,7 +446,7 @@ function plot_probability(results::LockingResults, ode_params::ODEparams, contro
     c2_sym = if control_type == :EF
         "\\mathrm{EF}"
     elseif control_type == :LinStab
-        "\\Delta'"
+        "\\Delta_{RW}"
     else  # :NLsaturation
         "W"
     end
@@ -507,7 +507,7 @@ end
 "Return the x-axis label for the swept control parameter C2"
 function _ctrl_xlabel(control_type::Symbol)
     control_type == :EF           ? "Error Field"                          :
-    control_type == :LinStab      ? L"Linear Stability\;\Delta'"           :
+    control_type == :LinStab      ? L"Linear Stability\;\Delta_{RW}"       :
     control_type == :NLsaturation ? L"NL Saturation\;\alpha"               : "Control 2"
 end
 
